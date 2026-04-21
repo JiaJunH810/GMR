@@ -22,8 +22,8 @@ import time
 import psutil
 import tracemalloc
 
-
-def check_memory(threshold_gb=30):  # adjust based on your available memory
+# 防止批量处理大文件时内存溢出
+def check_memory(threshold_gb=2):  # adjust based on your available memory
     mem = psutil.virtual_memory()
     used_memory_gb = (mem.total - mem.available) / (1024 ** 3)
     available_memory_gb = mem.available / (1024 ** 3)
@@ -60,6 +60,7 @@ def process_file(smplx_file_path, tgt_file_path, tgt_robot, SMPLX_FOLDER, tgt_fo
             return
 
     try:
+        # 加载 SMPL-X 文件，获取数据、人体模型、输出结果和身高
         smplx_data, body_model, smplx_output, actual_human_height = load_smplx_file(smplx_file_path, SMPLX_FOLDER)
         mocap_frame_rate = smplx_data["mocap_frame_rate"]
         log_memory("After loading SMPL-X data")
@@ -70,6 +71,7 @@ def process_file(smplx_file_path, tgt_file_path, tgt_robot, SMPLX_FOLDER, tgt_fo
   
     tgt_fps = 30
     try:
+        # 算出每一帧中每个关节的全局位置和全局朝向
         smplx_frame_data_list, aligned_fps = get_smplx_data_offline_fast(smplx_data, body_model, smplx_output, tgt_fps=tgt_fps)
     except Exception as e:
         print(f"Error processing {smplx_file_path}: {e}")
@@ -83,7 +85,7 @@ def process_file(smplx_file_path, tgt_file_path, tgt_robot, SMPLX_FOLDER, tgt_fo
     )
     qpos_list = []
     for smplx_frame_data in smplx_frame_data_list:
-        qpos = retargeter.retarget(smplx_frame_data)
+        qpos = retargeter.retarget(smplx_frame_data)    # qpos包含根位置，根朝向和关节角度
         qpos_list.append(qpos.copy())
 
     qpos_list = np.array(qpos_list)
@@ -109,7 +111,7 @@ def process_file(smplx_file_path, tgt_file_path, tgt_robot, SMPLX_FOLDER, tgt_fo
 
     local_body_pos, _ = kinematics_model.forward_kinematics(
         fk_root_pos, fk_root_rot, torch.from_numpy(dof_pos).to(device=device, dtype=torch.float)
-    )
+    )   # 前向运动学算出局部关节位置
 
     log_memory("After forward kinematics")
 
@@ -121,6 +123,7 @@ def process_file(smplx_file_path, tgt_file_path, tgt_robot, SMPLX_FOLDER, tgt_fo
         body_pos, _ = kinematics_model.forward_kinematics(torch.from_numpy(root_pos).to(device=device, dtype=torch.float), 
                                                         torch.from_numpy(root_rot).to(device=device, dtype=torch.float), 
                                                         torch.from_numpy(dof_pos).to(device=device, dtype=torch.float)) # TxNx3
+        # 前向运动学算出全局关节位置
         ground_offset = 0.0
         lowerst_height = torch.min(body_pos[..., 2]).item()
         root_pos[:, 2] = root_pos[:, 2] - lowerst_height + ground_offset # make sure motion on the ground
@@ -170,16 +173,16 @@ def process_file(smplx_file_path, tgt_file_path, tgt_robot, SMPLX_FOLDER, tgt_fo
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--robot", default="unitree_g1")
+    parser.add_argument("--robot", default="unitree_g1")    # 目标机器人型号
     parser.add_argument("--src_folder", type=str,
                         required=True,
-                        )
+                        )   # 源数据文件夹
     parser.add_argument("--tgt_folder", type=str,
                         required=True,
-                        )
+                        )   # 输出文件夹
     
-    parser.add_argument("--override", default=False, action="store_true")
-    parser.add_argument("--num_cpus", default=4, type=int)
+    parser.add_argument("--override", default=False, action="store_true")   # 是否覆盖已存在的文件
+    parser.add_argument("--num_cpus", default=4, type=int)  # 并行进程数
     args = parser.parse_args()
     
     # print the total number of cpus and gpus
@@ -189,11 +192,12 @@ def main():
     src_folder = args.src_folder
     tgt_folder = args.tgt_folder
 
-    SMPLX_FOLDER = HERE / ".." / "assets" / "body_models"
+    SMPLX_FOLDER = HERE / ".." / "assets" / "body_models"   # SMPL 模型路径
     hard_motions_folder = HERE / ".." / "assets" / "hard_motions"
 
     verbose = False
-
+        
+    # 3. 加载“困难动作”列表（这些动作可能导致机器人摔倒或计算失败）
     hard_motions_paths = [hard_motions_folder / "0.txt", 
                           hard_motions_folder / "1.txt"]
     hard_motions = []
@@ -207,14 +211,15 @@ def main():
                 motion_path = motion_path.split(",")[0].strip().split(".")[0]
                 hard_motions.append(motion_path)
                 
-                
+    # 4. 收集所有待处理文件
     args_list = []
-    for dirpath, _, filenames in os.walk(src_folder):
-        for filename in natsorted(filenames):
+    for dirpath, _, filenames in os.walk(src_folder):   # os.walk(src_folder)会递归遍历该文件夹下的所有子目录
+        for filename in natsorted(filenames):   # 按字符串排序
             if filename.endswith("_stagei.npz"):
                 continue
             if filename.endswith((".pkl", ".npz")):
                 smplx_file_path = os.path.join(dirpath, filename)
+                # 确定输出路径
                 tgt_file_path = smplx_file_path.replace(src_folder, tgt_folder).replace(".npz", ".pkl")
                 if not os.path.exists(tgt_file_path) or args.override:
                     args_list.append((smplx_file_path, tgt_file_path, args.robot, SMPLX_FOLDER, tgt_folder))
@@ -223,6 +228,7 @@ def main():
     # remove hard and infeasible motions
     exclude_file_content = ["BMLrub", "EKUT", "crawl", "_lie", "upstairs", "downstairs"]
     
+    # 5. 过滤掉已知的困难动作和不兼容动作
     new_args_list = []
     for arguments in args_list:
         motion_name = arguments[0].split("/")[-1].split('.')[0]

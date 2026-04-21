@@ -24,21 +24,23 @@ def load_smplx_file(smplx_file, smplx_body_model_path):
     # print(smplx_data["root_orient"].shape)
     # print(smplx_data["trans"].shape)
     
-    num_frames = smplx_data["pose_body"].shape[0]
+    num_frames = smplx_data["pose_body"].shape[0]   # 获取帧数
+    # 这里调用模型讲参数还原为3D网格
     smplx_output = body_model(
-        betas=torch.tensor(smplx_data["betas"]).float().view(1, -1), # (16,)
-        global_orient=torch.tensor(smplx_data["root_orient"]).float(), # (N, 3)
-        body_pose=torch.tensor(smplx_data["pose_body"]).float(), # (N, 63)
-        transl=torch.tensor(smplx_data["trans"]).float(), # (N, 3)
-        left_hand_pose=torch.zeros(num_frames, 45).float(),
+        betas=torch.tensor(smplx_data["betas"]).float().view(1, -1), # (16,)    # 体型参数
+        global_orient=torch.tensor(smplx_data["root_orient"]).float(), # (N, 3) # 根朝向（轴角）
+        body_pose=torch.tensor(smplx_data["pose_body"]).float(), # (N, 63)  # 除根关节外的身体关节21个（每个关节3个轴角）
+        transl=torch.tensor(smplx_data["trans"]).float(), # (N, 3)  # 平移，根关节绝对位置
+        left_hand_pose=torch.zeros(num_frames, 45).float(), # 手部15个关节（每个关节3个轴角）
         right_hand_pose=torch.zeros(num_frames, 45).float(),
-        jaw_pose=torch.zeros(num_frames, 3).float(),
-        leye_pose=torch.zeros(num_frames, 3).float(),
-        reye_pose=torch.zeros(num_frames, 3).float(),
+        jaw_pose=torch.zeros(num_frames, 3).float(),    # 下颌
+        leye_pose=torch.zeros(num_frames, 3).float(),   # 左眼
+        reye_pose=torch.zeros(num_frames, 3).float(),   # 右眼
         # expression=torch.zeros(num_frames, 10).float(),
         return_full_pose=True,
     )
     
+    # smpl中的betas的第一个参数一般与人体的身高正相关，然后在1.66m的基础上线性微调
     if len(smplx_data["betas"].shape)==1:
         human_height = 1.66 + 0.1 * smplx_data["betas"][0]
     else:
@@ -177,7 +179,7 @@ def get_smplx_data_offline_fast(smplx_data, body_model, smplx_output, tgt_fps=30
     }
     """
     src_fps = smplx_data["mocap_frame_rate"].item()
-    frame_skip = int(src_fps / tgt_fps)
+    frame_skip = int(src_fps / tgt_fps) # 采样步长
     num_frames = smplx_data["pose_body"].shape[0]
     global_orient = smplx_output.global_orient.squeeze()
     full_body_pose = smplx_output.full_pose.reshape(num_frames, -1, 3)
@@ -185,6 +187,7 @@ def get_smplx_data_offline_fast(smplx_data, body_model, smplx_output, tgt_fps=30
     joint_names = JOINT_NAMES[: len(body_model.parents)]
     parents = body_model.parents
     
+    # 将帧率控制到目标帧率（源帧率大则slerp插值）
     if tgt_fps < src_fps:
         # perform fps alignment with proper interpolation
         new_num_frames = num_frames // frame_skip
@@ -241,17 +244,18 @@ def get_smplx_data_offline_fast(smplx_data, body_model, smplx_output, tgt_fps=30
         result = {}
         single_global_orient = global_orient[curr_frame]
         single_full_body_pose = full_body_pose[curr_frame]
-        single_joints = joints[curr_frame]
+        single_joints = joints[curr_frame]  # 所有关节的绝对坐标
         joint_orientations = []
         for i, joint_name in enumerate(joint_names):
             if i == 0:
-                rot = R.from_rotvec(single_global_orient)
+                rot = R.from_rotvec(single_global_orient)   # 轴角转为Rotation 对象
             else:
+                # 其他子关节的全局旋转=父亲的全局旋转*自己的局部旋转
                 rot = joint_orientations[parents[i]] * R.from_rotvec(
                     single_full_body_pose[i].squeeze()
                 )
             joint_orientations.append(rot)
-            result[joint_name] = (single_joints[i], rot.as_quat(scalar_first=True))
+            result[joint_name] = (single_joints[i], rot.as_quat(scalar_first=True)) # 存为字典 关节名称->（关节全局位置，关节全局朝向）
 
 
         smplx_data_frames.append(result)
